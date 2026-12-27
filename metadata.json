@@ -1,0 +1,8 @@
+{
+  "name": "BYR",
+  "description": "北邮人论坛 (bbs.byr.cn) Material 3 原生阅读客户端",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

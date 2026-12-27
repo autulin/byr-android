@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">BYR</string>
+    <string name="nav_explore">探索</string>
+    <string name="nav_nodes">版块</string>
+    <string name="nav_profile">我的</string>
+    <string name="action_new_topic">发帖</string>
+    <string name="action_login">登录</string>
+    <string name="action_logout">退出登录</string>
+    <string name="action_retry">重试</string>
+    <string name="action_web_login">网页登录</string>
+    <string name="action_back">返回</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_send_reply">发送回复</string>
+    <string name="action_publish">发布主题</string>
+    <string name="reply_hint">写下你的回复…</string>
+    <string name="only_op">仅看楼主</string>
+    <string name="sort_asc">顺序</string>
+    <string name="sort_desc">倒序</string>
+    <string name="sort_popular">热门</string>
+    <string name="cd_app_logo">BYR 应用图标</string>
+    <string name="cd_hero_art">极简阅读插画</string>
+    <string name="cd_avatar">用户头像</string>
+    <string name="cd_close_lightbox">关闭图片预览</string>
+    <string name="badge_hot_reply">热评</string>
+    <string name="notice_popular_by_mentions">当前页暂无获赞回复，已按讨论提及热度排序</string>
+    <string name="notice_popular_no_likes">当前页暂无获赞或互动记录，暂按楼层顺序排列</string>
+    <string name="title_my_messages">我的消息</string>
+    <string name="title_my_favorites">我的收藏</string>
+    <string name="cd_customize_tabs">自定义首页频道</string>
+    <string name="title_customize_tabs">自定义首页频道</string>
+    <string name="action_reset_default">恢复默认</string>
+    <string name="action_save">保存</string>
+    <string name="action_cancel">取消</string>
+</resources>
