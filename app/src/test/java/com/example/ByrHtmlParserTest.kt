@@ -936,5 +936,238 @@ class ByrHtmlParserTest {
         assertEquals(2, lastPage.page)
         assertEquals(2, lastPage.totalPages)
         assertFalse(lastPage.hasNextPage)
+        assertEquals(null, lastPage.nextPageUrl)
+        assertEquals("https://bbs.byr.cn/board/Talking?p=2", page1.nextPageUrl)
+    }
+
+    @Test
+    fun parseBoardPage_rejectsServerBounceBackAndStripsPinnedRowsOnLaterPages() {
+        val bouncedToPage1Html = """
+            <div class="t-pre">
+                <ul class="pagination">
+                    <li class="page-main">
+                        <ol>
+                            <li class="page-select"><a href="javascript:void(0)">1</a></li>
+                            <li class="page-normal"><a href="/board/Talking?p=2">2</a></li>
+                        </ol>
+                    </li>
+                </ul>
+            </div>
+            <table class="board-list">
+                <tbody>
+                    <tr>
+                        <td class="title_9"><a href="/article/Talking/6458957">第一页帖子</a></td>
+                        <td class="title_10">10:00:00</td>
+                        <td class="title_12">alice</td>
+                        <td class="title_11">5</td>
+                    </tr>
+                </tbody>
+            </table>
+        """.trimIndent()
+
+        val bounced = ByrHtmlParser.parseBoardPage(
+            html = bouncedToPage1Html,
+            boardName = "Talking",
+            requestedPage = 2
+        )
+        assertTrue(bounced.items.isEmpty())
+        assertEquals(1, bounced.page)
+        assertFalse(bounced.hasNextPage)
+        assertEquals(null, bounced.nextPageUrl)
+
+        val page2WithPinnedHtml = """
+            <div class="t-pre">
+                <ul class="pagination">
+                    <li class="page-main">
+                        <ol>
+                            <li class="page-normal"><a href="/board/Talking?p=1">1</a></li>
+                            <li class="page-select"><a href="javascript:void(0)">2</a></li>
+                            <li class="page-normal"><a href="/board/Talking?mode=2&amp;p=3">3</a></li>
+                        </ol>
+                    </li>
+                </ul>
+            </div>
+            <table class="board-list">
+                <tbody>
+                    <tr class="top">
+                        <td class="title_9"><a href="/article/Talking/10001">置顶公告</a></td>
+                        <td class="title_10">2026-01-01</td>
+                        <td class="title_12">admin</td>
+                        <td class="title_11">0</td>
+                    </tr>
+                    <tr>
+                        <td class="title_9"><a href="/article/Talking/6458000">第二页普通帖</a></td>
+                        <td class="title_10">09:30:00</td>
+                        <td class="title_12">bob</td>
+                        <td class="title_11">8</td>
+                    </tr>
+                </tbody>
+            </table>
+        """.trimIndent()
+
+        val page2 = ByrHtmlParser.parseBoardPage(
+            html = page2WithPinnedHtml,
+            boardName = "Talking",
+            requestedPage = 2
+        )
+        assertEquals(2, page2.page)
+        assertTrue(page2.hasNextPage)
+        assertEquals("https://bbs.byr.cn/board/Talking?mode=2&p=3", page2.nextPageUrl)
+        assertEquals(1, page2.items.size)
+        assertEquals(6458000, page2.items[0].id)
+        assertFalse(page2.items[0].isPinned)
+    }
+
+    @Test
+    fun mergeBoardTopics_deduplicatesKeysPinnedReRowsAndIdenticalFingerprints() {
+        val existing = listOf(
+            com.example.data.model.TopicSummary(
+                id = 10001,
+                title = "版规必读",
+                author = "admin",
+                avatarUrl = "",
+                nodeName = "Talking",
+                nodeTitle = "谈天说地",
+                replyCount = 0,
+                lastTouchedText = "2026-01-01",
+                isPinned = true
+            ),
+            com.example.data.model.TopicSummary(
+                id = 20001,
+                title = "沙河食堂新菜测评",
+                author = "alice",
+                avatarUrl = "",
+                nodeName = "Talking",
+                nodeTitle = "谈天说地",
+                replyCount = 12,
+                lastTouchedText = "10:00:00"
+            )
+        )
+
+        val incoming = listOf(
+            // Repeated pinned item on page 2 with different id
+            com.example.data.model.TopicSummary(
+                id = 10002,
+                title = "另一个置顶帖",
+                author = "admin",
+                avatarUrl = "",
+                nodeName = "Talking",
+                nodeTitle = "谈天说地",
+                replyCount = 0,
+                lastTouchedText = "2026-01-02",
+                isPinned = true
+            ),
+            // Exact duplicate topicKey (different board casing)
+            com.example.data.model.TopicSummary(
+                id = 20001,
+                title = "沙河食堂新菜测评",
+                author = "alice",
+                avatarUrl = "",
+                nodeName = "talking",
+                nodeTitle = "谈天说地",
+                replyCount = 13,
+                lastTouchedText = "10:05:00"
+            ),
+            // Classic-mode Re: row for an already displayed thread
+            com.example.data.model.TopicSummary(
+                id = 20002,
+                title = "Re: 沙河食堂新菜测评",
+                author = "bob",
+                avatarUrl = "",
+                nodeName = "Talking",
+                nodeTitle = "谈天说地",
+                replyCount = 0,
+                lastTouchedText = "10:06:00"
+            ),
+            // Same title+author+timestamp duplicate with different id
+            com.example.data.model.TopicSummary(
+                id = 20003,
+                title = "沙河食堂新菜测评",
+                author = "alice",
+                avatarUrl = "",
+                nodeName = "Talking",
+                nodeTitle = "谈天说地",
+                replyCount = 12,
+                lastTouchedText = "10:00:00"
+            ),
+            // Legitimate new thread on page 2
+            com.example.data.model.TopicSummary(
+                id = 20004,
+                title = "西土城图书馆自习位推荐",
+                author = "carol",
+                avatarUrl = "",
+                nodeName = "Talking",
+                nodeTitle = "谈天说地",
+                replyCount = 5,
+                lastTouchedText = "09:45:00"
+            )
+        )
+
+        val merged = ByrHtmlParser.mergeBoardTopics(
+            existing = existing,
+            incoming = incoming,
+            isSubsequentPage = true
+        )
+        assertEquals(listOf(10001, 20001, 20004), merged.map { it.id })
+    }
+
+    @Test
+    fun parseTopicDetail_extractsByrAttachmentsRenderedAfterSignatureAndSourceFooter() {
+        val jokePostHtml = """
+            <div class="b-head"><span class="n-left">文章主题: 沙雕图 2026.12.28</span></div>
+            <div class="a-wrap corner" id="a743400">
+              <div class="a-u-name"><a href="/user/query/flyingwolf">flyingwolf</a></div>
+              <div class="a-u-img"><img src="//static.byr.cn/uploadFace/F/flyingwolf.jpg" /></div>
+              <span class="a-pos">楼主</span>
+              <div class="a-content-wrap">
+                发信人: flyingwolf (飞狼), 信区: Joke<br/>
+                标  题: 沙雕图 2026.12.28<br/>
+                发信站: 北邮人论坛 (Mon Dec 28 00:58:00 2026), 站内<br/><br/>
+                .<br/>
+                --<br/>
+                签名档外链图片：<img src="https://example.com/sig-banner.png" /><br/>
+                ※ 来源:·北邮人论坛 http://bbs.byr.cn·[FROM: 10.128.*.*]<br/><br/>
+                <a target="_blank" href="//static.byr.cn/att/Joke/743400/101"><img src="//static.byr.cn/att/Joke/743400/101/large" class="resizeable" /></a><br/>
+                <a target="_blank" href="/att/Joke/743400/102"><img src="/att/Joke/743400/102/middle" class="resizeable" /></a><br/>
+                <a target="_blank" href="/att/Joke/743400/103">meme3.jpg</a><br/>
+                <a target="_blank" href="/att/Joke/743400/104">notes.pdf</a>
+              </div>
+            </div>
+            <div class="a-wrap corner" id="a743401">
+              <div class="a-u-name"><a href="/user/query/flyingwolf">flyingwolf</a></div>
+              <span class="a-pos">沙发</span>
+              <div class="a-content-wrap">
+                发信人: flyingwolf (飞狼), 信区: Joke<br/>
+                发信站: 北邮人论坛 (Mon Dec 28 01:00:00 2026), 站内<br/><br/>
+                .<br/>
+                --<br/>
+                ※ 来源:·北邮人论坛 http://bbs.byr.cn·[FROM: 10.128.*.*]<br/>
+                <a target="_blank" href="/att/Joke/743401/201"><img src="/att/Joke/743401/201/large" class="resizeable" /></a>
+              </div>
+            </div>
+        """.trimIndent()
+
+        val detail = ByrHtmlParser.parseTopicDetail(
+            boardName = "Joke",
+            topicId = 743400,
+            html = jokePostHtml,
+            requestedPage = 1
+        )
+        assertNotNull(detail)
+        detail!!
+
+        assertEquals(
+            listOf(
+                "https://static.byr.cn/att/Joke/743400/101/large",
+                "https://bbs.byr.cn/att/Joke/743400/102/middle",
+                "https://bbs.byr.cn/att/Joke/743400/103"
+            ),
+            detail.contentImages
+        )
+        assertEquals(1, detail.replies.size)
+        assertEquals(
+            listOf("https://bbs.byr.cn/att/Joke/743401/201/large"),
+            detail.replies[0].images
+        )
     }
 }

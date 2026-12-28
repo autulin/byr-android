@@ -54,7 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.ByrTab
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomizeTabsBottomSheet(
     currentTabs: List<ByrTab>,
@@ -62,6 +62,26 @@ fun CustomizeTabsBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        CustomizeTabsSheetContent(
+            currentTabs = currentTabs,
+            onSave = onSave,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CustomizeTabsSheetContent(
+    currentTabs: List<ByrTab>,
+    onSave: (List<ByrTab>) -> Unit,
+    onDismiss: () -> Unit
+) {
     var draftTabs by remember(currentTabs) {
         mutableStateOf(currentTabs.distinct().ifEmpty { ByrTab.defaultTabs })
     }
@@ -70,16 +90,11 @@ fun CustomizeTabsBottomSheet(
     }
     val isDefault = draftTabs == ByrTab.defaultTabs
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -241,7 +256,6 @@ fun CustomizeTabsBottomSheet(
                     Text(stringResource(R.string.action_save))
                 }
             }
-        }
     }
 }
 

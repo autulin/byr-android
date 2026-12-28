@@ -155,7 +155,8 @@ data class PagedResult<T>(
     val items: List<T>,
     val page: Int = 1,
     val hasNextPage: Boolean = false,
-    val totalPages: Int = page
+    val totalPages: Int = page,
+    val nextPageUrl: String? = null
 )
 
 data class FavoriteBoardItem(

@@ -40,38 +40,62 @@ jobs:
             SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
           fi
           echo "Using sdkmanager: $SDKMANAGER"
-          printf 'y\n%.0s' {1..100} | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify signing secrets
+      - name: Prepare signing keystores
+        id: signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing required GitHub Secrets: KEYSTORE_BASE64, STORE_PASSWORD, or KEY_PASSWORD."
-            echo "Please configure them in Settings -> Secrets and variables -> Actions (key alias must be 'upload')."
-            exit 1
-          fi
-
-      - name: Prepare signing keystores
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
             tr -d '\n\r ' < debug.keystore.base64 | base64 --decode > debug.keystore
+          fi
+
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Using custom release keystore from GitHub Secrets."
+            echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "signing_mode=custom" >> "$GITHUB_OUTPUT"
+          elif [ -f debug.keystore ]; then
+            echo "::notice::Release signing secrets not configured; falling back to repository default keystore so the Release APK builds consistently."
+            cp debug.keystore "$KEYSTORE_FILE"
+            keytool -changealias \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass android \
+              -alias androiddebugkey \
+              -destalias upload
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "FALLBACK_STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "FALLBACK_KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "signing_mode=default" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No release secrets or debug.keystore found; generating an ephemeral upload keystore for this build."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias upload \
+              -storepass android \
+              -keypass android \
+              -dname "CN=BYR CI, OU=Android, O=BYR, L=Beijing, S=Beijing, C=CN"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "FALLBACK_STORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "FALLBACK_KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "signing_mode=ephemeral" >> "$GITHUB_OUTPUT"
           fi
           chmod +x gradlew
 
       - name: Run unit tests and build Release APK
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          STORE_PASSWORD: ${{ steps.signing.outputs.signing_mode == 'custom' && secrets.STORE_PASSWORD || env.FALLBACK_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ steps.signing.outputs.signing_mode == 'custom' && secrets.KEY_PASSWORD || env.FALLBACK_KEY_PASSWORD }}
         run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon --stacktrace
 
       - name: Prepare release APK file

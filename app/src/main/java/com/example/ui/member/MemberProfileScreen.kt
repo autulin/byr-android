@@ -50,7 +50,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +75,7 @@ fun MemberProfileScreen(
     viewModel: MemberProfileViewModel,
     isLoggedIn: Boolean,
     currentUsername: String,
+    authRefreshSignal: Int = 0,
     onBack: () -> Unit,
     onLoginClick: () -> Unit
 ) {
@@ -80,6 +84,17 @@ fun MemberProfileScreen(
     val context = LocalContext.current
     val displayUsername = state.profile?.username ?: state.username
     val isSelf = currentUsername.isNotBlank() && displayUsername.equals(currentUsername, ignoreCase = true)
+
+    var lastHandledAuthSignal by rememberSaveable { mutableIntStateOf(authRefreshSignal) }
+    LaunchedEffect(isLoggedIn, authRefreshSignal) {
+        val authUpdated = authRefreshSignal != lastHandledAuthSignal
+        if (authUpdated) {
+            lastHandledAuthSignal = authRefreshSignal
+            viewModel.loadProfile(isRefresh = true)
+        } else if (isLoggedIn && state.profile == null && state.errorMessage != null && !state.isLoading) {
+            viewModel.loadProfile(isRefresh = true)
+        }
+    }
 
     LaunchedEffect(state.feedbackMessage) {
         val msg = state.feedbackMessage
@@ -188,6 +203,12 @@ fun MemberProfileScreen(
                             onLoginClick
                         } else {
                             { viewModel.loadProfile(isRefresh = true) }
+                        },
+                        secondaryActionLabel = if (needsLogin) stringResource(R.string.action_refresh) else null,
+                        onSecondaryAction = if (needsLogin) {
+                            { viewModel.loadProfile(isRefresh = true) }
+                        } else {
+                            null
                         }
                     )
                 }

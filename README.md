@@ -6,11 +6,13 @@
 
 ## 界面预览
 
-| 首页探索（暗色模式） |
-| :---: |
-| <img src="docs/screenshots/explore_dark.png" width="280" alt="BYR 首页探索" /> |
+| 首页探索（暗色模式） | 帖子详情与引用卡片 | 自定义首页频道 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/explore_dark.png" width="240" alt="首页探索" /> | <img src="docs/screenshots/topic_detail_dark.png" width="240" alt="帖子详情与引用卡片" /> | <img src="docs/screenshots/customize_tabs_dark.png" width="240" alt="自定义首页频道" /> |
 
-> 欢迎将更多页面截图（如帖子详情、自定义频道、版块索引、个人中心等）放入 `docs/screenshots/` 目录并补充到此处。
+| 全分区版块导航 | 站内消息中心 | 个人中心（浅色主题） |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/nodes_dark.png" width="240" alt="全分区版块导航" /> | <img src="docs/screenshots/messages_dark.png" width="240" alt="站内消息中心" /> | <img src="docs/screenshots/profile_light.png" width="240" alt="个人中心与浅色主题" /> |
 
 ---
 
@@ -22,10 +24,10 @@
 - **沉浸式滚动**：列表向下滑动时自动收起顶栏与发帖悬浮按钮，留出更大阅读空间。
 
 ### 2. 深度阅读与顺滑交互
-- **自动加载下一页**：浏览长帖滑动至底部时自动拉取下一页回复，无需手动翻页。
+- **自动加载下一页**：浏览长帖及版面列表滑动至底部时自动拉取下一页内容，无需手动翻页。
 - **引用回复独立卡片**：自动解析论坛 `【 在 xxx 的大作中提到: 】` 格式，将原文引用与当前回复分离展示，阅读层次更清晰。
 - **楼层排序与筛选**：支持按**顺序 / 倒序 / 热门点赞**排序以及**仅看楼主**，清晰标注楼主身份与热门评论。
-- **图片浏览与净化**：自动过滤签名档与系统小表情杂图，支持点击正文与楼层图片进入全屏缩放查看。
+- **图片浏览与净化**：完整支持正文图与帖子附件图，自动过滤签名档外链与系统小表情杂图；点击进入全屏看图，支持双指缩放与多图左右滑动切换。
 - **完整互动能力**：支持主帖及楼层点赞、引用回复、收藏帖子，以及在指定版面发布新主题。
 
 ### 3. 外部链接直达（Deep Link）
@@ -97,11 +99,13 @@ app/src/main/java/com/example/
 
 ### GitHub Actions 自动发布 Release APK
 
-项目已配置 `.github/workflows/android-release.yml`，推送至 `main` 分支或打 `v*` 标签时会自动运行测试并打包签名 APK。如需启用自动发布，请在仓库的 `Settings -> Secrets and variables -> Actions` 中配置以下 Secrets（密钥别名需为 `upload`）：
+项目已配置 `.github/workflows/android-release.yml`，推送至 `main` 分支或打 `v*` 标签时会自动运行单元测试、构建经过 R8 混淆与资源压缩的 Release APK 并发布到 GitHub Releases。
 
-- `KEYSTORE_BASE64`：发布签名 keystore 文件的 Base64 编码
-- `STORE_PASSWORD`：Keystore 密码
-- `KEY_PASSWORD`：Key 密码
+- **零配置开箱可用**：未配置 Secrets 时，Workflow 会自动使用仓库内置的默认签名密钥进行一致签名，直接产出可覆盖安装的 Release APK。
+- **自定义私密签名（可选）**：如需使用自己的发布证书签名，请在仓库的 `Settings -> Secrets and variables -> Actions` 中配置以下 Secrets（密钥别名需为 `upload`）：
+  - `KEYSTORE_BASE64`：发布签名 keystore 文件的 Base64 编码
+  - `STORE_PASSWORD`：Keystore 密码
+  - `KEY_PASSWORD`：Key 密码
 
 ---
 

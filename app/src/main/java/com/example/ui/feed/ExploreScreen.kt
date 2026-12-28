@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,6 +81,7 @@ import kotlinx.coroutines.launch
 fun ExploreScreen(
     viewModel: FeedViewModel,
     session: UserSession,
+    authRefreshSignal: Int = 0,
     chromeState: ScrollChromeState,
     isActive: Boolean = true,
     bottomContentPadding: Dp = 0.dp,
@@ -130,6 +132,14 @@ fun ExploreScreen(
         }
     }
 
+    var lastHandledAuthSignal by rememberSaveable { mutableIntStateOf(authRefreshSignal) }
+    LaunchedEffect(authRefreshSignal, isActive) {
+        if (isActive && authRefreshSignal != lastHandledAuthSignal) {
+            lastHandledAuthSignal = authRefreshSignal
+            viewModel.loadTab(activeTab, forceRefresh = true)
+        }
+    }
+
     LaunchedEffect(pagerState.currentPage, tabs) {
         chromeState.expand(animate = true)
         val tab = tabs.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
@@ -155,6 +165,7 @@ fun ExploreScreen(
                 tab = tab,
                 state = state,
                 listState = listState,
+                isActivePage = isActive && tab == activeTab,
                 topContentPadding = topHeaderHeightDp,
                 bottomContentPadding = bottomContentPadding,
                 isLoggedIn = session.isLoggedIn,
@@ -302,6 +313,7 @@ private fun TabTopicPage(
     tab: ByrTab,
     state: TabFeedState,
     listState: LazyListState,
+    isActivePage: Boolean,
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     isLoggedIn: Boolean,
@@ -313,30 +325,44 @@ private fun TabTopicPage(
     onLoginClick: () -> Unit
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
+    var lastAutoLoadTopicCount by remember(tab) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(state.currentPage, state.isRefreshing, state.isLoading) {
+        if (state.currentPage <= 1 && !state.isLoadingMore) {
+            lastAutoLoadTopicCount = -1
+        }
+    }
 
     LaunchedEffect(
         listState,
         tab,
+        isActivePage,
         state.hasMorePages,
-        state.isLoadingMore,
         state.isLoading,
         state.isRefreshing,
         state.isFromCache,
-        state.loadMoreError
+        state.loadMoreError,
+        state.topics.size
     ) {
-        if (!tab.isBoardTab || !state.hasMorePages || state.isLoadingMore || state.isLoading || state.isRefreshing || state.isFromCache || state.loadMoreError != null) {
+        if (!isActivePage || !tab.isBoardTab || !state.hasMorePages || state.isLoading || state.isRefreshing || state.isFromCache || state.loadMoreError != null) {
             return@LaunchedEffect
         }
+        val currentTopicCount = state.topics.size
+        if (currentTopicCount < 6) return@LaunchedEffect
         snapshotFlow {
             val layoutInfo = listState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            totalItems > 0 && lastVisibleIndex >= totalItems - 4
+            val hasScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            hasScrolled && totalItems > 0 && lastVisibleIndex >= totalItems - 3
         }
             .distinctUntilChanged()
             .filter { it }
             .collect {
-                onLoadMore()
+                if (lastAutoLoadTopicCount != currentTopicCount) {
+                    lastAutoLoadTopicCount = currentTopicCount
+                    onLoadMore()
+                }
             }
     }
 
@@ -379,6 +405,8 @@ private fun TabTopicPage(
                     subtitle = state.errorMessage,
                     actionLabel = if (requiresLogin) stringResource(R.string.action_web_login) else stringResource(R.string.action_retry),
                     onAction = if (requiresLogin) onLoginClick else onRefresh,
+                    secondaryActionLabel = if (requiresLogin) stringResource(R.string.action_refresh) else null,
+                    onSecondaryAction = if (requiresLogin) onRefresh else null,
                     modifier = Modifier.padding(top = topContentPadding, bottom = bottomContentPadding)
                 )
             }

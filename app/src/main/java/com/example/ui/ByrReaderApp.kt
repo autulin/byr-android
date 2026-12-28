@@ -35,11 +35,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import android.webkit.CookieManager
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.example.data.network.NetworkClient
+import com.example.data.network.PersistentCookieJar
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -174,6 +180,8 @@ fun ByrReaderApp(
     val sessionExpiryNotice by profileViewModel.sessionExpiryNotice.collectAsStateWithLifecycle()
     val toastMessage by profileViewModel.toastMessage.collectAsStateWithLifecycle()
     var dismissedExpiryDialogAt by rememberSaveable { mutableLongStateOf(0L) }
+    var loginSuccessVersion by rememberSaveable { mutableIntStateOf(0) }
+    val appScope = rememberCoroutineScope()
 
     fun openWebLogin() {
         navController.navigate(WebLoginRoute) {
@@ -326,6 +334,7 @@ fun ByrReaderApp(
                             ExploreScreen(
                                 viewModel = feedViewModel,
                                 session = session,
+                                authRefreshSignal = loginSuccessVersion,
                                 chromeState = chromeState,
                                 isActive = currentDestination?.hasRoute<ExploreRoute>() ?: true,
                                 bottomContentPadding = bottomOverlayPaddingDp,
@@ -392,6 +401,7 @@ fun ByrReaderApp(
                             TopicDetailScreen(
                                 viewModel = detailViewModel,
                                 isLoggedIn = session.isLoggedIn,
+                                authRefreshSignal = loginSuccessVersion,
                                 onBack = { navController.popBackStack() },
                                 onNodeClick = { name, title ->
                                     navController.navigate(NodeTopicsRoute(name, title))
@@ -416,6 +426,7 @@ fun ByrReaderApp(
                             NodeTopicsScreen(
                                 viewModel = nodeTopicsViewModel,
                                 isLoggedIn = session.isLoggedIn,
+                                authRefreshSignal = loginSuccessVersion,
                                 onBack = { navController.popBackStack() },
                                 onTopicClick = { topic ->
                                     navController.navigate(
@@ -446,9 +457,22 @@ fun ByrReaderApp(
                             WebLoginScreen(
                                 expiryReason = sessionExpiryNotice?.reason,
                                 onUserAgentResolved = container::updateWebViewUserAgent,
-                                onBack = { navController.popBackStack() },
+                                onBack = {
+                                    val cookies = runCatching {
+                                        CookieManager.getInstance().getCookie(NetworkClient.BYR_BASE_URL).orEmpty()
+                                    }.getOrDefault("")
+                                    navController.popBackStack()
+                                    if (PersistentCookieJar.hasByrAuthCookieHeader(cookies)) {
+                                        appScope.launch {
+                                            container.authRepository.syncSessionFromWebView().onSuccess {
+                                                loginSuccessVersion += 1
+                                            }
+                                        }
+                                    }
+                                },
                                 onSyncCookies = { cb -> authViewModel.syncFromWebView(cb) },
                                 onLoginCompleted = {
+                                    loginSuccessVersion += 1
                                     navController.popBackStack()
                                 }
                             )
@@ -545,6 +569,7 @@ fun ByrReaderApp(
                                 viewModel = memberViewModel,
                                 isLoggedIn = session.isLoggedIn,
                                 currentUsername = session.username,
+                                authRefreshSignal = loginSuccessVersion,
                                 onBack = { navController.popBackStack() },
                                 onLoginClick = ::openWebLogin
                             )

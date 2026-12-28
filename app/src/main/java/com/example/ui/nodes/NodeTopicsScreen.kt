@@ -31,7 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -63,6 +65,7 @@ import kotlinx.coroutines.flow.filter
 fun NodeTopicsScreen(
     viewModel: NodeTopicsViewModel,
     isLoggedIn: Boolean = false,
+    authRefreshSignal: Int = 0,
     onBack: () -> Unit,
     onTopicClick: (TopicSummary) -> Unit,
     onMemberClick: (username: String, avatarUrl: String) -> Unit,
@@ -80,8 +83,17 @@ fun NodeTopicsScreen(
     val topBarHeightDp = with(density) { topBarHeightPx.toDp() }
     val fabSlideDistancePx = with(density) { 96.dp.toPx() }
 
-    LaunchedEffect(isLoggedIn) {
-        if (isLoggedIn && state.topics.isEmpty() && !state.isLoading) {
+    var lastHandledAuthSignal by rememberSaveable { mutableIntStateOf(authRefreshSignal) }
+    LaunchedEffect(isLoggedIn, authRefreshSignal) {
+        val authUpdated = authRefreshSignal != lastHandledAuthSignal
+        if (authUpdated) {
+            lastHandledAuthSignal = authRefreshSignal
+            if (state.topics.isNotEmpty() && state.loadMoreError != null) {
+                viewModel.loadNextPage()
+            } else {
+                viewModel.refresh()
+            }
+        } else if (isLoggedIn && state.topics.isEmpty() && !state.isLoading) {
             viewModel.refresh()
         }
     }
@@ -94,27 +106,41 @@ fun NodeTopicsScreen(
         }
     }
 
+    var lastAutoLoadTopicCount by remember(state.nodeName) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(state.page, state.isLoading) {
+        if (state.page <= 1 && !state.isLoadingMore) {
+            lastAutoLoadTopicCount = -1
+        }
+    }
+
     LaunchedEffect(
         listState,
         state.hasMorePages,
-        state.isLoadingMore,
         state.isLoading,
         state.isFromCache,
-        state.loadMoreError
+        state.loadMoreError,
+        state.topics.size
     ) {
-        if (!state.hasMorePages || state.isLoadingMore || state.isLoading || state.isFromCache || state.loadMoreError != null) {
+        if (!state.hasMorePages || state.isLoading || state.isFromCache || state.loadMoreError != null) {
             return@LaunchedEffect
         }
+        val currentTopicCount = state.topics.size
+        if (currentTopicCount < 6) return@LaunchedEffect
         snapshotFlow {
             val layoutInfo = listState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            totalItems > 0 && lastVisibleIndex >= totalItems - 4
+            val hasScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            hasScrolled && totalItems > 0 && lastVisibleIndex >= totalItems - 3
         }
             .distinctUntilChanged()
             .filter { it }
             .collect {
-                viewModel.loadNextPage()
+                if (lastAutoLoadTopicCount != currentTopicCount) {
+                    lastAutoLoadTopicCount = currentTopicCount
+                    viewModel.loadNextPage()
+                }
             }
     }
 
@@ -155,6 +181,8 @@ fun NodeTopicsScreen(
                             stringResource(R.string.action_retry)
                         },
                         onAction = if (needsLogin) onLoginClick else viewModel::refresh,
+                        secondaryActionLabel = if (needsLogin) stringResource(R.string.action_refresh) else null,
+                        onSecondaryAction = if (needsLogin) viewModel::refresh else null,
                         modifier = Modifier.padding(top = topBarHeightDp)
                     )
                 }
@@ -171,6 +199,8 @@ fun NodeTopicsScreen(
                         stringResource(R.string.action_web_login)
                     },
                     onAction = if (isLoggedIn) viewModel::refresh else onLoginClick,
+                    secondaryActionLabel = if (!isLoggedIn) stringResource(R.string.action_refresh) else null,
+                    onSecondaryAction = if (!isLoggedIn) viewModel::refresh else null,
                     modifier = Modifier.padding(top = topBarHeightDp)
                 )
                 else -> {

@@ -130,12 +130,17 @@ class ByrTopicRepository(
 
     private fun Request.Builder.applyByrHeaders(
         ajax: Boolean = true,
-        referer: String = NetworkClient.BYR_BASE_URL
+        referer: String = NetworkClient.BYR_BASE_URL,
+        noCache: Boolean = false
     ): Request.Builder {
         if (ajax) {
             header("X-Requested-With", "XMLHttpRequest")
         }
         header("Referer", referer)
+        if (noCache) {
+            header("Cache-Control", "no-cache")
+            header("Pragma", "no-cache")
+        }
         webViewUserAgentProvider()?.takeIf { it.isNotBlank() }?.let { ua ->
             header("User-Agent", ua)
         }
@@ -169,19 +174,36 @@ class ByrTopicRepository(
     private fun executeByrGet(
         url: String,
         ajax: Boolean = true,
-        referer: String = NetworkClient.BYR_BASE_URL
+        referer: String = NetworkClient.BYR_BASE_URL,
+        noCache: Boolean = false
     ): ByrHttpResponse {
         var resp = executeRequest(
-            Request.Builder().url(url).applyByrHeaders(ajax = ajax, referer = referer).get().build()
+            Request.Builder().url(url).applyByrHeaders(ajax = ajax, referer = referer, noCache = noCache).get().build()
         )
         if (ByrHtmlParser.isLoginRequired(resp.body) &&
             cookieJar.importFromWebView(NetworkClient.BYR_BASE_URL, force = true)
         ) {
             resp = executeRequest(
-                Request.Builder().url(url).applyByrHeaders(ajax = ajax, referer = referer).get().build()
+                Request.Builder().url(url).applyByrHeaders(ajax = ajax, referer = referer, noCache = noCache).get().build()
             )
         }
         return resp
+    }
+
+    private fun buildBoardPageUrl(boardName: String, safePage: Int, pageUrl: String?): String {
+        if (safePage <= 1) {
+            return "${NetworkClient.BYR_BASE_URL}board/$boardName"
+        }
+        val explicit = pageUrl?.trim()?.takeIf {
+            it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)
+        }
+        return explicit ?: "${NetworkClient.BYR_BASE_URL}board/$boardName?p=$safePage"
+    }
+
+    private fun isRedirectedToEarlierPage(finalUrl: String, requestedPage: Int): Boolean {
+        if (requestedPage <= 1) return false
+        val pageInUrl = Regex("""[?&]p=(\d+)""").find(finalUrl)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return pageInUrl != null && pageInUrl < requestedPage
     }
 
     private suspend fun notifySessionExpiredAndThrow(reason: String, message: String): Nothing {
@@ -200,7 +222,8 @@ class ByrTopicRepository(
 
     suspend fun fetchTabTopicsPage(
         tab: ByrTab,
-        page: Int = 1
+        page: Int = 1,
+        pageUrl: String? = null
     ): Result<CachedResult<PagedResult<TopicSummary>>> = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
         if (safePage > 1 && !tab.isBoardTab) {
@@ -217,16 +240,42 @@ class ByrTopicRepository(
                 tab == ByrTab.RECOMMEND -> PagedResult(fetchRecommendTopics(), page = 1, hasNextPage = false, totalPages = 1)
                 tab == ByrTab.FAV -> PagedResult(fetchFavoriteBoardsTopics(), page = 1, hasNextPage = false, totalPages = 1)
                 tab.isBoardTab -> {
-                    val resp = executeByrGet("${NetworkClient.BYR_BASE_URL}board/${tab.key}?p=$safePage")
+                    val requestUrl = buildBoardPageUrl(tab.key, safePage, pageUrl)
+                    val resp = executeByrGet(
+                        url = requestUrl,
+                        referer = "${NetworkClient.BYR_BASE_URL}board/${tab.key}",
+                        noCache = true
+                    )
                     if (ByrHtmlParser.isLoginRequired(resp.body)) {
                         throw IllegalStateException("访问「${tab.label}」需要先登录北邮人论坛账号")
                     }
-                    ByrHtmlParser.parseBoardPage(
-                        html = resp.body,
-                        boardName = tab.key,
-                        boardTitle = tab.label,
-                        requestedPage = safePage
-                    )
+                    if (isRedirectedToEarlierPage(resp.finalUrl, safePage)) {
+                        PagedResult(
+                            items = emptyList(),
+                            page = safePage - 1,
+                            hasNextPage = false,
+                            totalPages = safePage - 1,
+                            nextPageUrl = null
+                        )
+                    } else {
+                        val parsed = ByrHtmlParser.parseBoardPage(
+                            html = resp.body,
+                            boardName = tab.key,
+                            boardTitle = tab.label,
+                            requestedPage = safePage
+                        )
+                        if (safePage == 1) {
+                            parsed.copy(
+                                items = ByrHtmlParser.mergeBoardTopics(
+                                    existing = emptyList(),
+                                    incoming = parsed.items,
+                                    isSubsequentPage = false
+                                )
+                            )
+                        } else {
+                            parsed
+                        }
+                    }
                 }
                 else -> PagedResult(emptyList(), page = safePage, hasNextPage = false, totalPages = safePage)
             }
@@ -409,25 +458,47 @@ class ByrTopicRepository(
     suspend fun fetchBoardTopicsPage(
         boardName: String,
         boardTitle: String,
-        page: Int = 1
+        page: Int = 1,
+        pageUrl: String? = null
     ): Result<CachedResult<PagedResult<TopicSummary>>> = withContext(Dispatchers.IO) {
         val safePage = page.coerceAtLeast(1)
         val cacheKey = "board:$boardName"
         try {
-            val url = "${NetworkClient.BYR_BASE_URL}board/$boardName?p=$safePage"
-            val resp = executeByrGet(url)
+            val url = buildBoardPageUrl(boardName, safePage, pageUrl)
+            val resp = executeByrGet(
+                url = url,
+                referer = "${NetworkClient.BYR_BASE_URL}board/$boardName",
+                noCache = true
+            )
             if (ByrHtmlParser.isLoginRequired(resp.body)) {
                 throw IllegalStateException("浏览版块「${boardTitle.ifBlank { boardName }}」需要登录北邮人论坛账号")
             }
-            val pageResult = if (resp.isSuccessful) {
-                ByrHtmlParser.parseBoardPage(
-                    html = resp.body,
-                    boardName = boardName,
-                    boardTitle = boardTitle,
-                    requestedPage = safePage
-                )
-            } else {
-                PagedResult(emptyList(), page = safePage, hasNextPage = false, totalPages = safePage)
+            val pageResult = when {
+                !resp.isSuccessful -> {
+                    PagedResult(emptyList(), page = safePage, hasNextPage = false, totalPages = safePage, nextPageUrl = null)
+                }
+                isRedirectedToEarlierPage(resp.finalUrl, safePage) -> {
+                    PagedResult(emptyList(), page = safePage - 1, hasNextPage = false, totalPages = safePage - 1, nextPageUrl = null)
+                }
+                else -> {
+                    val parsed = ByrHtmlParser.parseBoardPage(
+                        html = resp.body,
+                        boardName = boardName,
+                        boardTitle = boardTitle,
+                        requestedPage = safePage
+                    )
+                    if (safePage == 1) {
+                        parsed.copy(
+                            items = ByrHtmlParser.mergeBoardTopics(
+                                existing = emptyList(),
+                                incoming = parsed.items,
+                                isSubsequentPage = false
+                            )
+                        )
+                    } else {
+                        parsed
+                    }
+                }
             }
 
             if (pageResult.items.isNotEmpty()) {

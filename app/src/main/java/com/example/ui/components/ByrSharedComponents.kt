@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -29,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -384,12 +388,15 @@ fun EditorialEmptyState(
     subtitle: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
     showIllustration: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier
-            .fillMaxWidth()
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -419,13 +426,30 @@ fun EditorialEmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
+        val hasPrimary = !actionLabel.isNullOrBlank() && onAction != null
+        val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
+        if (hasPrimary || hasSecondary) {
             Spacer(modifier = Modifier.height(20.dp))
-            Button(
-                onClick = onAction,
-                modifier = Modifier.testTag("empty_state_action_button")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(actionLabel)
+                if (hasSecondary) {
+                    OutlinedButton(
+                        onClick = onSecondaryAction!!,
+                        modifier = Modifier.testTag("empty_state_secondary_action_button")
+                    ) {
+                        Text(secondaryActionLabel!!)
+                    }
+                }
+                if (hasPrimary) {
+                    Button(
+                        onClick = onAction!!,
+                        modifier = Modifier.testTag("empty_state_action_button")
+                    ) {
+                        Text(actionLabel!!)
+                    }
+                }
             }
         }
     }
@@ -485,17 +509,31 @@ fun ListAutoLoadFooter(
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
                     )
-                    OutlinedButton(
-                        onClick = if (needsLogin) onLoginClick else onLoadMore,
-                        modifier = Modifier.testTag("${testTagPrefix}_retry_next_page")
-                    ) {
-                        Text(
-                            if (needsLogin) {
-                                stringResource(R.string.action_web_login)
-                            } else {
-                                "重试加载第 ${currentPage + 1} 页"
+                    if (needsLogin) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onLoginClick,
+                                modifier = Modifier.testTag("${testTagPrefix}_retry_next_page")
+                            ) {
+                                Text(stringResource(R.string.action_web_login))
                             }
-                        )
+                            TextButton(
+                                onClick = onLoadMore,
+                                modifier = Modifier.testTag("${testTagPrefix}_refresh_next_page")
+                            ) {
+                                Text(stringResource(R.string.action_refresh))
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onLoadMore,
+                            modifier = Modifier.testTag("${testTagPrefix}_retry_next_page")
+                        ) {
+                            Text("重试加载第 ${currentPage + 1} 页")
+                        }
                     }
                 }
             }

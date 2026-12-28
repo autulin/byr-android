@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.FavoriteNodeEntity
 import com.example.data.model.ByrBoard
 import com.example.data.model.TopicSummary
+import com.example.data.network.ByrHtmlParser
 import com.example.data.repository.ByrTopicRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -122,6 +123,7 @@ data class NodeTopicsUiState(
     val page: Int = 1,
     val totalPages: Int = 1,
     val hasMorePages: Boolean = false,
+    val nextPageUrl: String? = null,
     val isLoading: Boolean = true,
     val isLoadingMore: Boolean = false,
     val isFromCache: Boolean = false,
@@ -164,13 +166,15 @@ class NodeTopicsViewModel(
                     isLoadingMore = false,
                     errorMessage = null,
                     loadMoreError = null,
-                    page = 1
+                    page = 1,
+                    nextPageUrl = null
                 )
             }
             topicRepository.fetchBoardTopicsPage(nodeName, nodeTitle, page = 1).fold(
                 onSuccess = { res ->
                     if (loadGeneration != generation) return@fold
                     val pageData = res.data
+                    val canPaginate = !res.isFromCache && pageData.hasNextPage
                     _uiState.update {
                         it.copy(
                             topics = pageData.items,
@@ -179,7 +183,8 @@ class NodeTopicsViewModel(
                             isFromCache = res.isFromCache,
                             page = pageData.page,
                             totalPages = pageData.totalPages,
-                            hasMorePages = !res.isFromCache && pageData.hasNextPage,
+                            hasMorePages = canPaginate,
+                            nextPageUrl = if (canPaginate) pageData.nextPageUrl else null,
                             errorMessage = null,
                             loadMoreError = null
                         )
@@ -204,25 +209,46 @@ class NodeTopicsViewModel(
         if (current.isLoading || current.isLoadingMore || !current.hasMorePages || current.isFromCache) return
         val generation = loadGeneration
         val nextPage = current.page + 1
+        val nextUrl = current.nextPageUrl
+        // Synchronously mark in-flight before launching to prevent duplicate concurrent requests.
+        _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
-            topicRepository.fetchBoardTopicsPage(nodeName, nodeTitle, page = nextPage).fold(
+            topicRepository.fetchBoardTopicsPage(nodeName, nodeTitle, page = nextPage, pageUrl = nextUrl).fold(
                 onSuccess = { res ->
                     if (loadGeneration != generation) return@fold
                     val pageData = res.data
                     _uiState.update { latest ->
-                        val merged = (latest.topics + pageData.items).distinctBy { it.topicKey }
-                        val addedCount = merged.size - latest.topics.size
-                        val resolvedPage = pageData.page.coerceAtLeast(nextPage)
-                        val resolvedTotal = maxOf(latest.totalPages, pageData.totalPages, resolvedPage)
-                        latest.copy(
-                            topics = merged,
-                            page = resolvedPage,
-                            totalPages = resolvedTotal,
-                            hasMorePages = pageData.hasNextPage && addedCount > 0,
-                            isLoadingMore = false,
-                            loadMoreError = null
+                        val merged = ByrHtmlParser.mergeBoardTopics(
+                            existing = latest.topics,
+                            incoming = pageData.items,
+                            isSubsequentPage = true
                         )
+                        val addedCount = merged.size - latest.topics.size
+                        val isStaleOrOverlap = pageData.items.isEmpty() ||
+                            addedCount == 0 ||
+                            (pageData.items.size >= 10 && addedCount <= 2)
+                        if (isStaleOrOverlap) {
+                            latest.copy(
+                                topics = merged,
+                                hasMorePages = false,
+                                nextPageUrl = null,
+                                isLoadingMore = false,
+                                loadMoreError = null
+                            )
+                        } else {
+                            val resolvedPage = pageData.page.coerceAtLeast(nextPage)
+                            val resolvedTotal = maxOf(latest.totalPages, pageData.totalPages, resolvedPage)
+                            val stillHasMore = pageData.hasNextPage
+                            latest.copy(
+                                topics = merged,
+                                page = resolvedPage,
+                                totalPages = resolvedTotal,
+                                hasMorePages = stillHasMore,
+                                nextPageUrl = if (stillHasMore) pageData.nextPageUrl else null,
+                                isLoadingMore = false,
+                                loadMoreError = null
+                            )
+                        }
                     }
                 },
                 onFailure = { err ->

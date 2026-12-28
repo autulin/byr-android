@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.PreferencesRepository
 import com.example.data.model.ByrTab
 import com.example.data.model.TopicSummary
+import com.example.data.network.ByrHtmlParser
 import com.example.data.repository.ByrTopicRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ data class TabFeedState(
     val currentPage: Int = 1,
     val totalPages: Int = 1,
     val hasMorePages: Boolean = false,
+    val nextPageUrl: String? = null,
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
@@ -150,12 +152,14 @@ class FeedViewModel(
             result.fold(
                 onSuccess = { payload ->
                     val pageData = payload.data
+                    val canPaginate = tab.isBoardTab && !payload.isFromCache && pageData.hasNextPage
                     updateTabState(tab) {
                         it.copy(
                             topics = pageData.items,
                             currentPage = pageData.page,
                             totalPages = pageData.totalPages,
-                            hasMorePages = tab.isBoardTab && !payload.isFromCache && pageData.hasNextPage,
+                            hasMorePages = canPaginate,
+                            nextPageUrl = if (canPaginate) pageData.nextPageUrl else null,
                             isLoading = false,
                             isRefreshing = false,
                             isLoadingMore = false,
@@ -189,27 +193,47 @@ class FeedViewModel(
         }
         val generation = tabLoadGenerations[tab] ?: 0
         val nextPage = current.currentPage + 1
+        val nextUrl = current.nextPageUrl
+        // Synchronously mark in-flight before launching to prevent duplicate concurrent requests.
+        updateTabState(tab) { it.copy(isLoadingMore = true, loadMoreError = null) }
         viewModelScope.launch {
-            updateTabState(tab) { it.copy(isLoadingMore = true, loadMoreError = null) }
-            val result = topicRepository.fetchTabTopicsPage(tab, page = nextPage)
+            val result = topicRepository.fetchTabTopicsPage(tab, page = nextPage, pageUrl = nextUrl)
             if (tabLoadGenerations[tab] != generation) return@launch
             result.fold(
                 onSuccess = { payload ->
                     val pageData = payload.data
                     updateTabState(tab) { latest ->
-                        val merged = (latest.topics + pageData.items).distinctBy { it.topicKey }
-                        val addedCount = merged.size - latest.topics.size
-                        val resolvedPage = pageData.page.coerceAtLeast(nextPage)
-                        val resolvedTotal = maxOf(latest.totalPages, pageData.totalPages, resolvedPage)
-                        val stillHasMore = pageData.hasNextPage && addedCount > 0
-                        latest.copy(
-                            topics = merged,
-                            currentPage = resolvedPage,
-                            totalPages = resolvedTotal,
-                            hasMorePages = stillHasMore,
-                            isLoadingMore = false,
-                            loadMoreError = null
+                        val merged = ByrHtmlParser.mergeBoardTopics(
+                            existing = latest.topics,
+                            incoming = pageData.items,
+                            isSubsequentPage = true
                         )
+                        val addedCount = merged.size - latest.topics.size
+                        val isStaleOrOverlap = pageData.items.isEmpty() ||
+                            addedCount == 0 ||
+                            (pageData.items.size >= 10 && addedCount <= 2)
+                        if (isStaleOrOverlap) {
+                            latest.copy(
+                                topics = merged,
+                                hasMorePages = false,
+                                nextPageUrl = null,
+                                isLoadingMore = false,
+                                loadMoreError = null
+                            )
+                        } else {
+                            val resolvedPage = pageData.page.coerceAtLeast(nextPage)
+                            val resolvedTotal = maxOf(latest.totalPages, pageData.totalPages, resolvedPage)
+                            val stillHasMore = pageData.hasNextPage
+                            latest.copy(
+                                topics = merged,
+                                currentPage = resolvedPage,
+                                totalPages = resolvedTotal,
+                                hasMorePages = stillHasMore,
+                                nextPageUrl = if (stillHasMore) pageData.nextPageUrl else null,
+                                isLoadingMore = false,
+                                loadMoreError = null
+                            )
+                        }
                     }
                 },
                 onFailure = { err ->

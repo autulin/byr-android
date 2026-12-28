@@ -6,6 +6,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -93,6 +94,13 @@ fun WebLoginScreen(
         }
     }
 
+    fun handleBack() {
+        runCatching { CookieManager.getInstance().flush() }
+        onBack()
+    }
+
+    BackHandler(onBack = ::handleBack)
+
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -101,7 +109,7 @@ fun WebLoginScreen(
                 windowInsets = WindowInsets(0),
                 title = { Text("网页登录北邮人论坛") },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("weblogin_back_button")) {
+                    IconButton(onClick = ::handleBack, modifier = Modifier.testTag("weblogin_back_button")) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back)

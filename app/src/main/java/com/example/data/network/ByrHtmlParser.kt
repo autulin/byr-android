@@ -457,7 +457,7 @@ object ByrHtmlParser {
             val match = ARTICLE_URL_REGEX.find(primaryLink.attr("href")) ?: return@forEach
             val itemBoard = match.groupValues[1].ifBlank { boardName }
             val topicId = match.groupValues[2].toIntOrNull() ?: return@forEach
-            if (!seen.add("$itemBoard:$topicId")) return@forEach
+            if (!seen.add("${itemBoard.lowercase()}:$topicId")) return@forEach
 
             val title = primaryLink.text().trim()
             if (title.isBlank()) return@forEach
@@ -502,7 +502,7 @@ object ByrHtmlParser {
                 val match = ARTICLE_URL_REGEX.find(link.attr("href")) ?: return@forEach
                 val itemBoard = match.groupValues[1].ifBlank { boardName }
                 val topicId = match.groupValues[2].toIntOrNull() ?: return@forEach
-                if (!seen.add("$itemBoard:$topicId")) return@forEach
+                if (!seen.add("${itemBoard.lowercase()}:$topicId")) return@forEach
                 val title = link.text().trim()
                 if (title.isBlank()) return@forEach
                 val author = li.selectFirst("a[href*=/user/query/]")?.text()?.trim().orEmpty()
@@ -537,19 +537,22 @@ object ByrHtmlParser {
                 items = emptyList(),
                 page = safeRequested,
                 hasNextPage = false,
-                totalPages = safeRequested
+                totalPages = safeRequested,
+                nextPageUrl = null
             )
         }
         val doc = Jsoup.parse(html)
-        val topics = parseBoardTopics(html, boardName, boardTitle)
+        val rawTopics = parseBoardTopics(html, boardName, boardTitle)
 
+        var explicitCurrentPage: Int? = null
         var currentPage = safeRequested
         var totalPages = safeRequested
         var foundPagination = false
 
-        doc.select(
+        val pageLinks = doc.select(
             ".page-main a[href*=p=], .t-pre a[href*=p=], .page a[href*=p=], a.page-normal[href*=p=], a[href*=/board/][href*=p=]"
-        ).forEach { a ->
+        )
+        pageLinks.forEach { a ->
             val href = a.attr("href")
             if (href.contains("/article/")) return@forEach
             val p = PAGE_PARAM_REGEX.find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -562,6 +565,7 @@ object ByrHtmlParser {
         doc.selectFirst(".page-select a, .page-main .page-select, .t-pre .page-select")
             ?.text()?.trim()?.toIntOrNull()?.let {
                 foundPagination = true
+                explicitCurrentPage = it
                 currentPage = it
                 if (it > totalPages) totalPages = it
             }
@@ -574,9 +578,24 @@ object ByrHtmlParser {
             val total = pageRatioMatch.groupValues[2].toIntOrNull()
             if (cur != null && total != null && total >= cur && total > 0) {
                 foundPagination = true
-                currentPage = cur
+                if (explicitCurrentPage == null) {
+                    explicitCurrentPage = cur
+                    currentPage = cur
+                }
                 if (total > totalPages) totalPages = total
             }
+        }
+
+        // If the server explicitly returned an earlier page than requested (e.g. bounced back to page 1),
+        // stop pagination instead of appending duplicate items from an earlier page.
+        if (safeRequested > 1 && explicitCurrentPage != null && explicitCurrentPage < safeRequested) {
+            return PagedResult(
+                items = emptyList(),
+                page = explicitCurrentPage,
+                hasNextPage = false,
+                totalPages = totalPages.coerceAtLeast(explicitCurrentPage),
+                nextPageUrl = null
+            )
         }
 
         val totalTopicsCount = TOTAL_POSTS_REGEX.find(
@@ -588,30 +607,134 @@ object ByrHtmlParser {
             if (estimatedPages > totalPages) totalPages = estimatedPages
         }
 
-        val hasNextAnchor = doc.selectFirst("a[title*=下一页], a[title*=下页]") != null ||
-            doc.select(".page-main a, .t-pre a, .page a").any { el ->
+        val nextPageNumber = currentPage + 1
+        fun isValidForwardPageHref(href: String): Boolean {
+            if (href.isBlank() || href.contains("/article/") || href.startsWith("javascript", ignoreCase = true)) {
+                return false
+            }
+            val parsedPage = PAGE_PARAM_REGEX.find(href)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            return parsedPage == null || parsedPage > currentPage
+        }
+
+        val nextAnchor = doc.selectFirst(".page-select + li.page-normal a[href]")
+            ?.takeIf { isValidForwardPageHref(it.attr("href")) }
+            ?: doc.select("a[title*=下一页][href], a[title*=下页][href]")
+                .firstOrNull { isValidForwardPageHref(it.attr("href")) }
+            ?: doc.select(".page-main a[href], .t-pre a[href], .page a[href]").firstOrNull { el ->
                 val href = el.attr("href")
-                if (href.contains("/article/")) return@any false
+                if (!isValidForwardPageHref(href)) return@firstOrNull false
                 val t = el.text().trim()
                 t == ">>" || t == "下一页" || t == "下页" || t == "›"
             }
-        if (hasNextAnchor) {
+            ?: pageLinks.firstOrNull { el ->
+                val href = el.attr("href")
+                !href.contains("/article/") &&
+                    PAGE_PARAM_REGEX.find(href)?.groupValues?.getOrNull(1)?.toIntOrNull() == nextPageNumber
+            }
+
+        val resolvedNextUrl = nextAnchor
+            ?.attr("href")
+            ?.takeIf { isValidForwardPageHref(it) }
+            ?.let { normalizeBoardPageUrl(it, boardName) }
+
+        if (resolvedNextUrl != null) {
             foundPagination = true
-            if (totalPages <= currentPage) totalPages = currentPage + 1
+            if (totalPages <= currentPage) totalPages = nextPageNumber
+        }
+
+        // On pages > 1, strip pinned announcements that repeat on every board page.
+        val filteredTopics = if (safeRequested > 1) {
+            rawTopics.filterNot { it.isPinned }
+        } else {
+            rawTopics
         }
 
         val hasNextPage = when {
-            topics.isEmpty() -> false
-            foundPagination -> currentPage < totalPages
-            else -> topics.size >= 15
+            filteredTopics.isEmpty() -> false
+            foundPagination -> currentPage < totalPages || resolvedNextUrl != null
+            else -> filteredTopics.size >= 15
         }
 
         return PagedResult(
-            items = topics,
+            items = filteredTopics,
             page = currentPage,
             hasNextPage = hasNextPage,
-            totalPages = totalPages.coerceAtLeast(currentPage)
+            totalPages = totalPages.coerceAtLeast(currentPage),
+            nextPageUrl = if (hasNextPage) resolvedNextUrl else null
         )
+    }
+
+    private fun normalizeBoardPageUrl(rawHref: String, boardName: String): String? {
+        val trimmed = rawHref.trim()
+        if (trimmed.isBlank()) return null
+        val cleaned = trimmed.replace("#!", "")
+        return when {
+            cleaned.startsWith("https://", ignoreCase = true) ||
+                cleaned.startsWith("http://", ignoreCase = true) -> cleaned
+            cleaned.startsWith("//") -> "https:$cleaned"
+            cleaned.startsWith("?") -> "${NetworkClient.BYR_BASE_URL}board/$boardName$cleaned"
+            cleaned.startsWith("/") -> "${NetworkClient.BYR_BASE_URL.trimEnd('/')}$cleaned"
+            else -> "${NetworkClient.BYR_BASE_URL}$cleaned"
+        }
+    }
+
+    /**
+     * Merges a newly fetched board page into existing topics, removing exact topicKey duplicates,
+     * skipping repeated pinned rows on subsequent pages, collapsing repeated `Re:` rows
+     * (in case a board responds in classic non-threaded mode), and filtering identical
+     * title+author+timestamp duplicates across pages.
+     */
+    fun mergeBoardTopics(
+        existing: List<TopicSummary>,
+        incoming: List<TopicSummary>,
+        isSubsequentPage: Boolean
+    ): List<TopicSummary> {
+        val seenKeys = HashSet<String>(existing.size + incoming.size)
+        val seenReTitles = HashSet<String>()
+        val seenContentFingerprints = HashSet<String>(existing.size + incoming.size)
+        val result = ArrayList<TopicSummary>(existing.size + incoming.size)
+
+        fun normalizeBaseTitle(title: String): String =
+            title.trim()
+                .replace(Regex("""^(?:Re[:：]\s*)+""", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .lowercase()
+
+        fun contentFingerprint(topic: TopicSummary): String? {
+            val baseTitle = normalizeBaseTitle(topic.title)
+            val author = topic.author.trim().lowercase()
+            val time = topic.lastTouchedText.trim()
+            if (baseTitle.isBlank() || author.isBlank() || time.isBlank()) return null
+            return "${topic.nodeName.lowercase()}|$baseTitle|$author|$time"
+        }
+
+        existing.forEach { topic ->
+            if (seenKeys.add(topic.topicKey)) {
+                result.add(topic)
+                val baseTitle = normalizeBaseTitle(topic.title)
+                if (baseTitle.isNotBlank()) seenReTitles.add(baseTitle)
+                contentFingerprint(topic)?.let { seenContentFingerprints.add(it) }
+            }
+        }
+
+        incoming.forEach { topic ->
+            if (isSubsequentPage && topic.isPinned) return@forEach
+            if (!seenKeys.add(topic.topicKey)) return@forEach
+            val isReplyRow = topic.title.trim().startsWith("Re:", ignoreCase = true) ||
+                topic.title.trim().startsWith("Re：", ignoreCase = true)
+            val baseTitle = normalizeBaseTitle(topic.title)
+            if (isReplyRow && baseTitle.isNotBlank() && !seenReTitles.add(baseTitle)) {
+                return@forEach
+            }
+            val fingerprint = contentFingerprint(topic)
+            if (isSubsequentPage && fingerprint != null && !seenContentFingerprints.add(fingerprint)) {
+                return@forEach
+            }
+            if (baseTitle.isNotBlank()) seenReTitles.add(baseTitle)
+            if (fingerprint != null) seenContentFingerprints.add(fingerprint)
+            result.add(topic)
+        }
+        return result
     }
 
     /**
@@ -795,7 +918,16 @@ object ByrHtmlParser {
 
         val contentEl = wrap.selectFirst(".a-content-wrap") ?: wrap.selectFirst(".a-content")
         val rawHtml = contentEl?.html().orEmpty()
-        val images = contentEl?.let { extractImages(it) }.orEmpty()
+        val images = buildList {
+            if (contentEl != null) {
+                addAll(extractImages(contentEl))
+            }
+            wrap.select(".a-att, .a-attachment, .att-list").forEach { attEl ->
+                if (contentEl == null || !contentEl.allElements.contains(attEl)) {
+                    addAll(extractImages(attEl))
+                }
+            }
+        }.distinct()
         val rawText = contentEl?.let { extractFormattedText(it) }.orEmpty()
 
         val cleaned = cleanByrPostText(rawText)
@@ -2042,6 +2174,33 @@ object ByrHtmlParser {
         return trimmed == "--" || trimmed.startsWith("※ 来源:") || trimmed.startsWith("※ 来源：")
     }
 
+    private val imageExtensionRegex = Regex("""\.(?:jpe?g|png|gif|webp|bmp)(?:\?.*)?$""", RegexOption.IGNORE_CASE)
+    private val nonImageAttachmentExtRegex = Regex("""\.(?:pdf|zip|rar|7z|tar|gz|docx?|xlsx?|pptx?|txt|csv|mp3|mp4|mov|avi|apk|exe)$""", RegexOption.IGNORE_CASE)
+
+    private fun isByrAttachmentUrl(normalizedUrl: String): Boolean {
+        val lower = normalizedUrl.lowercase()
+        val isByrHost = lower.contains("://bbs.byr.cn/") ||
+            lower.contains("://static.byr.cn/") ||
+            lower.contains("://m.byr.cn/") ||
+            lower.contains("://nforum.byr.cn/") ||
+            lower.contains(".byr.cn/")
+        return isByrHost && (
+            lower.contains("/att/") ||
+                lower.contains("/nforum/att/") ||
+                lower.contains("/api/attachment/")
+            )
+    }
+
+    private fun canonicalAttachmentKey(url: String): String {
+        val lower = url.lowercase().substringBefore("?").trimEnd('/')
+        return lower
+            .removeSuffix("/large")
+            .removeSuffix("/middle")
+            .removeSuffix("/small")
+            .substringAfter("://")
+            .substringAfter("/")
+    }
+
     fun isValidPostImageUrl(normalizedUrl: String): Boolean {
         if (normalizedUrl.isBlank()) return false
         val lower = normalizedUrl.lowercase()
@@ -2052,11 +2211,7 @@ object ByrHtmlParser {
             lower.contains("://m.byr.cn/") ||
             lower.contains("://nforum.byr.cn/") ||
             lower.contains(".byr.cn/")
-        val isByrAttachment = isByrHost && (
-            lower.contains("/att/") ||
-                lower.contains("/nforum/att/") ||
-                lower.contains("/api/attachment/")
-            )
+        val isByrAttachment = isByrAttachmentUrl(normalizedUrl)
 
         // Never treat BYR avatars or site/emoticon graphics under /img/ as post body photos
         if (lower.contains("/uploadface/") ||
@@ -2093,16 +2248,7 @@ object ByrHtmlParser {
     private fun isValidPostImage(img: Element, normalizedUrl: String): Boolean {
         if (!isValidPostImageUrl(normalizedUrl)) return false
         val lower = normalizedUrl.lowercase()
-        val isByrHost = lower.contains("://bbs.byr.cn/") ||
-            lower.contains("://static.byr.cn/") ||
-            lower.contains("://m.byr.cn/") ||
-            lower.contains("://nforum.byr.cn/") ||
-            lower.contains(".byr.cn/")
-        val isByrAttachment = isByrHost && (
-            lower.contains("/att/") ||
-                lower.contains("/nforum/att/") ||
-                lower.contains("/api/attachment/")
-            )
+        val isByrAttachment = isByrAttachmentUrl(normalizedUrl)
 
         val alt = img.attr("alt").trim()
         if (alt.isNotEmpty() && ubbEmoticonAltRegex.matches(alt)) return false
@@ -2137,22 +2283,60 @@ object ByrHtmlParser {
         return true
     }
 
+    private fun resolveImgCandidateUrl(img: Element): String {
+        val candidates = listOf(
+            img.attr("data-original").trim(),
+            img.attr("data-src").trim(),
+            img.attr("src").trim()
+        )
+        for (raw in candidates) {
+            if (raw.isNotBlank() && !raw.startsWith("data:", ignoreCase = true)) {
+                val normalized = normalizeUrl(raw)
+                if (isValidPostImage(img, normalized)) {
+                    return normalized
+                }
+            }
+        }
+        // Fallback: if <img> was a lazy placeholder inside <a href="/att/...">
+        val parentLink = img.parent()?.takeIf { it.tagName().equals("a", ignoreCase = true) }
+        val parentHref = parentLink?.attr("href")?.trim().orEmpty()
+        if (parentHref.isNotBlank()) {
+            val normalizedHref = normalizeUrl(parentHref)
+            val linkText = parentLink?.text()?.trim().orEmpty()
+            val imgSrcLower = img.attr("src").lowercase()
+            val isFileTypeIcon = imgSrcLower.contains("/img/file/")
+            if (isByrAttachmentUrl(normalizedHref) &&
+                !isFileTypeIcon &&
+                !nonImageAttachmentExtRegex.containsMatchIn(linkText)
+            ) {
+                return normalizedHref
+            }
+        }
+        return ""
+    }
+
     fun extractImages(element: Element): List<String> {
         val imgs = LinkedHashSet<String>()
+        val seenAttachmentKeys = HashSet<String>()
         val lineBuf = StringBuilder()
-        var stopped = false
+        var inFooterOrSignature = false
 
-        fun flushLineCheck(): Boolean {
+        fun addImageIfNew(url: String) {
+            if (isByrAttachmentUrl(url)) {
+                val key = canonicalAttachmentKey(url)
+                if (!seenAttachmentKeys.add(key)) return
+            }
+            imgs.add(url)
+        }
+
+        fun flushLineCheck() {
             if (isSignatureOrFooterLine(lineBuf.toString())) {
-                stopped = true
-                return true
+                inFooterOrSignature = true
             }
             lineBuf.setLength(0)
-            return false
         }
 
         fun walk(node: Node) {
-            if (stopped) return
             when (node) {
                 is TextNode -> {
                     val text = node.text().replace("\r\n", "\n").replace("\r", "\n")
@@ -2162,7 +2346,7 @@ object ByrHtmlParser {
                         val parts = text.split('\n')
                         for (idx in parts.indices) {
                             lineBuf.append(parts[idx])
-                            if (idx < parts.lastIndex && flushLineCheck()) return
+                            if (idx < parts.lastIndex) flushLineCheck()
                         }
                     }
                 }
@@ -2175,34 +2359,49 @@ object ByrHtmlParser {
                             flushLineCheck()
                         }
                         "img" -> {
-                            val src = node.attr("src").ifBlank { node.attr("data-src") }.trim()
-                            if (src.isNotBlank() && !src.startsWith("data:", ignoreCase = true)) {
-                                val normalized = normalizeUrl(src)
-                                if (isValidPostImage(node, normalized)) {
-                                    imgs.add(normalized)
+                            val resolved = resolveImgCandidateUrl(node)
+                            if (resolved.isNotBlank()) {
+                                // After "--" / "※ 来源:", external images are signature banners and must be
+                                // skipped, whereas BYR post attachments (/att/...) are rendered by nForum
+                                // right after the source footer and MUST be collected.
+                                val isAttachment = isByrAttachmentUrl(resolved)
+                                if (!inFooterOrSignature || isAttachment) {
+                                    addImageIfNew(resolved)
                                 }
                             }
                         }
-                        "p", "div", "li", "blockquote", "tr", "h1", "h2", "h3", "h4" -> {
-                            if (flushLineCheck()) return
-                            node.childNodes().forEach {
-                                if (!stopped) walk(it)
+                        "a" -> {
+                            val hasImgChild = node.selectFirst("img") != null
+                            if (hasImgChild) {
+                                node.childNodes().forEach { walk(it) }
+                            } else {
+                                val href = node.attr("href").trim()
+                                val text = node.text().trim()
+                                if (href.isNotBlank()) {
+                                    val normalizedHref = normalizeUrl(href)
+                                    if (isByrAttachmentUrl(normalizedHref) &&
+                                        (imageExtensionRegex.containsMatchIn(text) || imageExtensionRegex.containsMatchIn(normalizedHref))
+                                    ) {
+                                        addImageIfNew(normalizedHref)
+                                    }
+                                }
+                                node.childNodes().forEach { walk(it) }
                             }
-                            if (!stopped) flushLineCheck()
+                        }
+                        "p", "div", "li", "blockquote", "tr", "h1", "h2", "h3", "h4" -> {
+                            flushLineCheck()
+                            node.childNodes().forEach { walk(it) }
+                            flushLineCheck()
                         }
                         else -> {
-                            node.childNodes().forEach {
-                                if (!stopped) walk(it)
-                            }
+                            node.childNodes().forEach { walk(it) }
                         }
                     }
                 }
             }
         }
 
-        element.childNodes().forEach {
-            if (!stopped) walk(it)
-        }
+        element.childNodes().forEach { walk(it) }
         return imgs.toList()
     }
 

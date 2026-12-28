@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import com.example.ui.components.ByrIcons
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -61,9 +63,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -107,6 +111,7 @@ import kotlinx.coroutines.launch
 fun TopicDetailScreen(
     viewModel: TopicDetailViewModel,
     isLoggedIn: Boolean,
+    authRefreshSignal: Int = 0,
     onBack: () -> Unit,
     onNodeClick: (nodeName: String, nodeTitle: String) -> Unit,
     onMemberClick: (username: String, avatarUrl: String) -> Unit,
@@ -156,8 +161,17 @@ fun TopicDetailScreen(
     }
 
     // Automatically reload the topic once the user completes web login and returns
-    LaunchedEffect(isLoggedIn) {
-        if (isLoggedIn && state.detail == null && state.errorMessage != null && !state.isLoading) {
+    var lastHandledAuthSignal by rememberSaveable { mutableIntStateOf(authRefreshSignal) }
+    LaunchedEffect(isLoggedIn, authRefreshSignal) {
+        val authUpdated = authRefreshSignal != lastHandledAuthSignal
+        if (authUpdated) {
+            lastHandledAuthSignal = authRefreshSignal
+            if (state.detail != null && state.loadNextPageError != null) {
+                viewModel.loadNextPage()
+            } else {
+                viewModel.loadTopic(page = 1, isRefresh = true)
+            }
+        } else if (isLoggedIn && state.detail == null && state.errorMessage != null && !state.isLoading) {
             viewModel.loadTopic(page = 1, isRefresh = true)
         }
     }
@@ -222,6 +236,12 @@ fun TopicDetailScreen(
                             onLoginClick
                         } else {
                             { viewModel.loadTopic(isRefresh = true) }
+                        },
+                        secondaryActionLabel = if (needsLogin) stringResource(R.string.action_refresh) else null,
+                        onSecondaryAction = if (needsLogin) {
+                            { viewModel.loadTopic(page = 1, isRefresh = true) }
+                        } else {
+                            null
                         },
                         modifier = Modifier.padding(top = topBarHeightDp)
                     )
@@ -385,7 +405,18 @@ fun TopicDetailScreen(
             },
             actions = {
                 val detail = state.detail
-                if (detail != null) {
+                if (detail == null) {
+                    IconButton(
+                        onClick = { viewModel.loadTopic(page = 1, isRefresh = true) },
+                        enabled = !state.isLoading,
+                        modifier = Modifier.testTag("topic_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.action_refresh)
+                        )
+                    }
+                } else {
                     IconButton(
                         onClick = viewModel::toggleFavorite,
                         modifier = Modifier.testTag("topic_favorite_button")
@@ -769,32 +800,50 @@ private fun FormattedContentBlock(
         }
 
         if (images.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(images) { index, url ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(
-                                width = if (isReply) 136.dp else 196.dp,
-                                height = if (isReply) 96.dp else 136.dp
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(images) { index, url ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .size(
+                                    width = if (isReply) 136.dp else 196.dp,
+                                    height = if (isReply) 96.dp else 136.dp
+                                )
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onImageClick(images, index) }
+                                .testTag("topic_image_$index")
+                        ) {
+                            SubcomposeAsyncImage(
+                                model = url,
+                                contentDescription = "帖子内嵌图片，点击放大预览",
+                                contentScale = ContentScale.Crop,
+                                loading = {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    }
+                                },
+                                error = {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "图片加载失败",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
                             )
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onImageClick(images, index) }
-                            .testTag("topic_image_$index")
-                    ) {
-                        SubcomposeAsyncImage(
-                            model = url,
-                            contentDescription = "帖子内嵌图片，点击放大预览",
-                            contentScale = ContentScale.Crop,
-                            loading = {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        }
                     }
+                }
+                if (images.size > 1) {
+                    Text(
+                        text = "共 ${images.size} 张图 · 点击预览可左右滑动切换",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    )
                 }
             }
         }
@@ -1469,14 +1518,31 @@ private fun TopicAutoLoadFooter(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
-                    OutlinedButton(
-                        onClick = if (needsLogin) onLoginClick else onLoadNextPage,
-                        modifier = Modifier.testTag("topic_retry_next_page")
-                    ) {
-                        Text(
-                            if (needsLogin) stringResource(R.string.action_web_login)
-                            else "重试加载第 ${loadedMaxPage + 1} 页"
-                        )
+                    if (needsLogin) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onLoginClick,
+                                modifier = Modifier.testTag("topic_retry_next_page")
+                            ) {
+                                Text(stringResource(R.string.action_web_login))
+                            }
+                            TextButton(
+                                onClick = onLoadNextPage,
+                                modifier = Modifier.testTag("topic_refresh_next_page")
+                            ) {
+                                Text(stringResource(R.string.action_refresh))
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onLoadNextPage,
+                            modifier = Modifier.testTag("topic_retry_next_page")
+                        ) {
+                            Text("重试加载第 ${loadedMaxPage + 1} 页")
+                        }
                     }
                 }
             }
